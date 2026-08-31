@@ -1,47 +1,48 @@
 import XCTest
-import class Foundation.Bundle
+@testable import Monitor
 
-final class MonitorCoreTests: XCTestCase {
-    func testExample() throws {
-        // This is an example of a functional test case.
-        // Use XCTAssert and related functions to verify your tests produce the correct
-        // results.
+/// Cubre la interpretación del badge del Dock, que es de lo que depende la campanita
+/// para decidir si aparece y qué muestra en el menú.
+final class BadgeCountTests: XCTestCase {
 
-        // Some of the APIs that we use below are available in macOS 10.13 and above.
-        guard #available(macOS 10.13, *) else {
-            return
-        }
-
-        // Mac Catalyst won't have `Process`, but it is supported for executables.
-        #if !targetEnvironment(macCatalyst)
-
-        let fooBinary = productsDirectory.appendingPathComponent("MonitorCLI")
-
-        let process = Process()
-        process.executableURL = fooBinary
-
-        let pipe = Pipe()
-        process.standardOutput = pipe
-
-        try process.run()
-        process.waitUntilExit()
-
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        let output = String(data: data, encoding: .utf8)
-
-        XCTAssertEqual(output, "Hello, world!\n")
-        #endif
+    func testSinBadge() {
+        XCTAssertEqual(BadgeCount.parse(nil), .none)
+        XCTAssertEqual(BadgeCount.parse(""), .none)
+        XCTAssertEqual(BadgeCount.parse("   "), .none)
     }
 
-    /// Returns path to the built products directory.
-    var productsDirectory: URL {
-      #if os(macOS)
-        for bundle in Bundle.allBundles where bundle.bundlePath.hasSuffix(".xctest") {
-            return bundle.bundleURL.deletingLastPathComponent()
-        }
-        fatalError("couldn't find the products directory")
-      #else
-        return Bundle.main.bundleURL
-      #endif
+    func testNumeros() {
+        XCTAssertEqual(BadgeCount.parse("1"), .count(1))
+        XCTAssertEqual(BadgeCount.parse("12"), .count(12))
+        XCTAssertEqual(BadgeCount.parse(" 7 "), .count(7))
+    }
+
+    func testNumeroTruncadoPorLaApp() {
+        // Mail y Slack recortan a "99+" cuando se pasan del tope.
+        XCTAssertEqual(BadgeCount.parse("99+"), .count(99))
+    }
+
+    func testCeroNoEsPendiente() {
+        XCTAssertEqual(BadgeCount.parse("0"), .none)
+    }
+
+    func testMarcaSinNumero() {
+        // Decisión del spec: el punto cuenta como pendiente en modo campanita.
+        XCTAssertEqual(BadgeCount.parse("•"), .dot)
+        XCTAssertEqual(BadgeCount.parse("●"), .dot)
+    }
+
+    func testIsPending() {
+        XCTAssertFalse(BadgeCount.parse(nil).isPending)
+        XCTAssertFalse(BadgeCount.parse("0").isPending)
+        XCTAssertTrue(BadgeCount.parse("•").isPending)
+        XCTAssertTrue(BadgeCount.parse("3").isPending)
+    }
+
+    func testDisplayText() {
+        XCTAssertEqual(BadgeCount.parse(nil).displayText, "")
+        XCTAssertEqual(BadgeCount.parse("•").displayText, "•")
+        XCTAssertEqual(BadgeCount.parse("12").displayText, "12")
+        XCTAssertEqual(BadgeCount.parse("99+").displayText, "99")
     }
 }

@@ -17,7 +17,9 @@ extension NSImage {
         let canvasSize = NSSize(width: canvasWidth, height: canvasHeight)
         let targetImage = NSImage(size: canvasSize, flipped: false) { (dstRect: CGRect) -> Bool in
             let iconSize = text.isEmpty ? defaultIconSize : defaultIconSize - 2
-            self.draw(in: CGRect(origin: .zero, size: NSSize(width: iconSize, height: iconSize)))
+            // Center the (possibly shrunken) icon in the canvas, the badge overdraws its top-right corner
+            let iconOrigin = CGPoint(x: (canvasWidth - iconSize) / 2, y: (canvasHeight - iconSize) / 2)
+            self.draw(in: CGRect(origin: iconOrigin, size: NSSize(width: iconSize, height: iconSize)))
 
             guard !text.isEmpty else {
                 return true

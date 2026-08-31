@@ -1,5 +1,10 @@
 
 class AppSettings {
+    /// Modo campanita: un solo ícono en la barra para todas las apps monitoreadas,
+    /// en vez de un ícono por app.
+    @UserDefaultSetting("SETTINGS_Bell_Mode")
+    static var bellMode = true
+
     @UserDefaultSetting("SETTINGS_Hide_When_App_Not_Running")
     static var hideWhenAppNotRunning = false
 

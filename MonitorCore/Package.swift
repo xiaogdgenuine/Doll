@@ -17,5 +17,6 @@ let package = Package(
         targets: [
             .target(name: "Monitor"),
             .target(name: "Utils"),
+            .testTarget(name: "MonitorCoreTests", dependencies: ["Monitor"]),
         ]
 )

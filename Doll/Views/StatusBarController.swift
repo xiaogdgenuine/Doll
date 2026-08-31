@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Monitor
 import SwiftUI
 
@@ -101,7 +102,7 @@ class StatusBarController {
 
         let appName = app.appName
         statusItem.autosaveName = "Doll_\(app.bundleId)"
-        updateBadgeText(nil)
+        updateBadgeText(nil, force: true)
 
         guard let monitoredAppIcon = monitoredAppIcon else {
             return
@@ -109,6 +110,8 @@ class StatusBarController {
         updateBadgeIcon(icon: monitoredAppIcon, size: CGSize(width: defaultIconSize, height: defaultIconSize))
 
         MonitorService.observe(appName: appName) { [weak self] badge in
+            // A badge with no number in it (e.g. the "•" dot) carries no count — treat it as no notification
+            let badge = badge?.contains(where: \.isNumber) == true ? badge : nil
             let appRunning = MonitorService.isMonitoredAppRunning(bundleIdentifier: targetBundle.bundleIdentifier ?? "")
             let appIsNotRunningAndIconShouldBeHidden = AppSettings.hideWhenAppNotRunning && !appRunning
             let badgeIsEmptyAndIconShouldBeHidden = AppSettings.hideWhenNothingComing && (badge.isNil || badge?.isEmpty == true)
@@ -125,7 +128,11 @@ class StatusBarController {
                 self?.updateBadgeText(badge)
             }
 
-            self?.repositionGiantBadge()
+            // The fullscreen check inside costs AX IPC round-trips into the frontmost app,
+            // so only reposition when the giant badge is actually on screen
+            if self?.giantBadgePanel.isVisible == true {
+                self?.repositionGiantBadge()
+            }
         }
     }
 
@@ -151,22 +158,18 @@ class StatusBarController {
     func updateBadgeText(_ text: String?, force: Bool = false) {
         statusItem.isVisible = true
 
+        // New notification comes in
+        let newText = text ?? ""
+
+        guard force || newText != latestBadgeText else {
+            return
+        }
+
         guard !AppSettings.showOnlyAppIcon else {
-            latestBadgeText = text ?? ""
+            latestBadgeText = newText
             refreshAppIcon()
             return
         }
-
-        guard force || statusItem.button?.title != text else {
-            return
-        }
-
-        let textWidth = (text ?? "")
-            .width(withConstrainedHeight: defaultIconSize, font: .systemFont(ofSize: 14))
-        statusItem.length = defaultIconSize + textWidth
-
-        // New notification comes in
-        let newText = text ?? ""
 
         if newText.isEmpty {
             hideGiantBadge()
@@ -185,10 +188,22 @@ class StatusBarController {
         } else {
             let defaultIcon = monitoredAppIcon
             let adjustedIcon = (newText.isEmpty && AppSettings.grayoutIconWhenNothingComing) ? (defaultIcon.grayOut() ?? defaultIcon) : defaultIcon
-            updateBadgeIcon(icon: adjustedIcon)
-            statusItem.length = defaultIconSize + textWidth
             updateBadgeIcon(icon: adjustedIcon, size: CGSize(width: defaultIconSize, height: defaultIconSize))
+
+            // El título va primero: el ancho se mide sobre el texto ya asignado
             statusItem.button?.title = newText
+
+            let textWidth = newText
+                .width(withConstrainedHeight: defaultIconSize, font: .systemFont(ofSize: 14))
+
+            // NSStatusBarButton mete su propio espaciado entre imagen y título (4-6pt).
+            // Desde macOS 15.2 lo aplica de forma estricta y sin esto los contadores
+            // de dos dígitos salen truncados (Tahoe 26.x incluido).
+            let interElementSpacing: CGFloat = 4
+            statusItem.length = defaultIconSize + interElementSpacing + textWidth
+
+            statusItem.button?.needsLayout = true
+            statusItem.button?.layoutSubtreeIfNeeded()
         }
 
         let newMessageCount = Int(newText) ?? 0
@@ -291,6 +306,17 @@ class StatusBarController {
         }
     }
 
+    /// Retira el ícono de la barra sin tocar la lista de apps guardada.
+    /// A diferencia de `destroy()`, esto NO deja de monitorear la app: lo usa el cambio
+    /// entre modo campanita y modo un-ícono-por-app.
+    func teardown() {
+        if let monitoredApp = monitoredApp {
+            MonitorService.unObserve(appName: monitoredApp.appName)
+        }
+        hideGiantBadge()
+        statusBar.removeStatusItem(statusItem)
+    }
+
     func destroy() {
         if let monitoredApp = monitoredApp {
             MonitorService.unObserve(appName: monitoredApp.appName)
@@ -319,6 +345,244 @@ class StatusBarController {
         notificationPopover.contentViewController = NSHostingController(rootView: view)
 
         return notificationPopover
+    }
+}
+
+
+// MARK: - Modo campanita
+
+/// Un único ícono en la barra de menús para TODAS las apps monitoreadas.
+///
+/// - Sin pendientes en ninguna app, el ícono se oculta y la barra queda limpia.
+/// - Con pendientes, aparece una campana con punto rojo, sin número.
+/// - Al hacer clic, un menú lista solo las apps con pendientes, con su contador.
+///
+/// No habla con la capa de accesibilidad: se apoya entero en `MonitorService`.
+final class BellStatusBarController: NSObject, NSMenuDelegate {
+
+    private let statusBar: NSStatusBar = .system
+    private var statusItem: NSStatusItem!
+    private let apps: [MonitoredApp]
+    private var counts: [String: BadgeCount] = [:]
+    /// Texto crudo que devolvió el Dock por app. Solo para el diagnóstico.
+    private var rawBadges: [String: String] = [:]
+
+    /// Ancho de la columna de nombres del menú; el contador se alinea a la derecha de ahí.
+    private static let menuNameColumnWidth: CGFloat = 180
+
+    init(apps: [MonitoredApp]) {
+        self.apps = apps
+        super.init()
+
+        statusItem = statusBar.statusItem(withLength: defaultIconSize)
+        statusItem.button?.imagePosition = .imageOnly
+        statusItem.button?.title = ""
+        statusItem.button?.image = BellStatusBarController.makeBellIcon()
+        statusItem.button?.image?.size = NSSize(width: defaultIconSize, height: defaultIconSize)
+        statusItem.button?.toolTip = "Doll"
+
+        let menu = NSMenu()
+        menu.delegate = self
+        statusItem.menu = menu
+
+        apps.forEach { app in
+            counts[app.appName] = .none
+            MonitorService.observe(appName: app.appName) { [weak self] badge in
+                guard let self = self else { return }
+                let parsed = BadgeCount.parse(badge)
+                self.rawBadges[app.appName] = badge ?? ""
+                guard self.counts[app.appName] != parsed else { return }
+                self.counts[app.appName] = parsed
+                self.render()
+            }
+        }
+
+        // El ícono lleva un color fijo (el punto rojo), así que hay que redibujarlo
+        // cuando el sistema cambia entre claro y oscuro.
+        DistributedNotificationCenter.default.addObserver(
+            self,
+            selector: #selector(onSystemThemeChanged),
+            name: NSNotification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil)
+
+        render()
+    }
+
+    deinit {
+        DistributedNotificationCenter.default.removeObserver(self)
+    }
+
+    func teardown() {
+        DistributedNotificationCenter.default.removeObserver(self)
+        apps.forEach { MonitorService.unObserve(appName: $0.appName) }
+        statusBar.removeStatusItem(statusItem)
+    }
+
+    // MARK: Estado
+
+    /// Apps con algo pendiente, las de mayor cuenta primero. El punto «•» va al final
+    /// del grupo con pendientes porque no se puede comparar con un número.
+    private var pendingApps: [(app: MonitoredApp, badge: BadgeCount)] {
+        apps.compactMap { app -> (MonitoredApp, BadgeCount)? in
+            guard let badge = counts[app.appName], badge.isPending else { return nil }
+            return (app, badge)
+        }
+        .sorted { lhs, rhs in
+            let lhsValue = lhs.1.sortWeight
+            let rhsValue = rhs.1.sortWeight
+            if lhsValue != rhsValue { return lhsValue > rhsValue }
+            return lhs.0.appName.localizedCompare(rhs.0.appName) == .orderedAscending
+        }
+        .map { (app: $0.0, badge: $0.1) }
+    }
+
+    @objc private func onSystemThemeChanged() {
+        DispatchQueue.main.async { [weak self] in
+            self?.render()
+        }
+    }
+
+    private func render() {
+        let hasPending = !pendingApps.isEmpty
+
+        statusItem.length = defaultIconSize
+        statusItem.button?.image = BellStatusBarController.makeBellIcon()
+        statusItem.button?.image?.size = NSSize(width: defaultIconSize, height: defaultIconSize)
+        statusItem.isVisible = hasPending
+
+        dumpDiagnostics()
+    }
+
+    /// Vuelca a disco lo que la campanita está viendo. Existe porque el estado real solo se
+    /// puede inspeccionar desde la máquina: una sesión SSH no tiene acceso de accesibilidad
+    /// ni de grabación de pantalla, así que sin esto el diagnóstico es adivinanza.
+    private func dumpDiagnostics() {
+        var lines: [String] = []
+        lines.append("fecha: \(ISO8601DateFormatter().string(from: Date()))")
+        lines.append("accesibilidad: \(AXIsProcessTrusted())")
+        lines.append("modo campanita: \(AppSettings.bellMode)")
+        lines.append("visible: \(statusItem.isVisible)  length: \(statusItem.length)")
+        lines.append("apps: \(apps.count)  con pendientes: \(pendingApps.count)")
+        lines.append("")
+
+        apps.forEach { app in
+            let raw = rawBadges[app.appName].map { $0.isEmpty ? "(vacio)" : $0 } ?? "(sin callback)"
+            let parsed = counts[app.appName] ?? .none
+            lines.append("  \(app.bundleId)\n    nombre buscado: \(app.appName)\n    dock: \(raw)  ->  \(parsed)")
+        }
+
+        let text = lines.joined(separator: "\n") + "\n"
+        try? FileManager.default.createDirectory(at: Storage.applicationDirectory,
+                                                 withIntermediateDirectories: true)
+        try? text.write(to: BellStatusBarController.diagnosticsURL, atomically: true, encoding: .utf8)
+    }
+
+    static var diagnosticsURL: URL {
+        Storage.applicationDirectory.appendingPathComponent("bell-state.txt")
+    }
+
+    /// Color de aviso del theme Meseta. El rojo del sistema no pega con la paleta:
+    /// Meseta usa una terracota apagada de día y un coral claro de noche (los mismos
+    /// `Error` / `ErrorMsg` de meseta-dia.lua y meseta-noche.lua).
+    private static var accentColor: NSColor {
+        let isDark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+
+        return isDark
+                ? NSColor(srgbRed: 0xef / 255.0, green: 0x66 / 255.0, blue: 0x61 / 255.0, alpha: 1)
+                : NSColor(srgbRed: 0x95 / 255.0, green: 0x4b / 255.0, blue: 0x47 / 255.0, alpha: 1)
+    }
+
+    private static func makeBellIcon() -> NSImage {
+        if #available(macOS 12.0, *) {
+            // El orden importa y no es el intuitivo: la capa 0 de `bell.badge.fill` es el
+            // PUNTO y la capa 1 es la campana. Verificado renderizando ambos órdenes.
+            let configuration = NSImage.SymbolConfiguration(paletteColors: [accentColor, .labelColor])
+            if let bell = NSImage(systemSymbolName: "bell.badge.fill", accessibilityDescription: "Doll")?
+                .withSymbolConfiguration(configuration) {
+                return bell
+            }
+        }
+
+        // macOS 11 no tiene configuración por paleta: campana monocroma que el sistema tiñe sola.
+        if let bell = NSImage(systemSymbolName: "bell.fill", accessibilityDescription: "Doll") {
+            bell.isTemplate = true
+            return bell
+        }
+
+        return defaultIcon
+    }
+
+    // MARK: Menú
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+
+        pendingApps.forEach { entry in
+            let item = NSMenuItem(title: entry.app.appName,
+                                  action: #selector(onAppSelected(_:)),
+                                  keyEquivalent: "")
+            item.target = self
+            item.representedObject = entry.app
+            item.attributedTitle = BellStatusBarController.menuTitle(name: entry.app.appName,
+                                                                    badge: entry.badge.displayText)
+
+            let icon = Storage.appIcon(for: entry.app.bundleId)
+            icon.size = NSSize(width: 16, height: 16)
+            item.image = icon
+
+            menu.addItem(item)
+        }
+
+        menu.addItem(.separator())
+
+        let config = NSMenuItem(title: "Configurar…", action: #selector(onConfig), keyEquivalent: "")
+        config.target = self
+        menu.addItem(config)
+
+        let quit = NSMenuItem(title: "Salir", action: #selector(onQuit), keyEquivalent: "q")
+        quit.target = self
+        menu.addItem(quit)
+    }
+
+    private static func menuTitle(name: String, badge: String) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.tabStops = [NSTextTab(textAlignment: .right, location: menuNameColumnWidth)]
+
+        return NSAttributedString(
+            string: "\(name)\t\(badge)",
+            attributes: [
+                .paragraphStyle: paragraph,
+                .font: NSFont.menuFont(ofSize: 0)
+            ])
+    }
+
+    @objc private func onAppSelected(_ sender: NSMenuItem) {
+        guard let app = sender.representedObject as? MonitoredApp else { return }
+
+        if MonitorService.isMonitoredAppRunning(bundleIdentifier: app.bundleId) {
+            MonitorService.openMonitoredApp(appName: app.appName)
+        } else if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.bundleId) {
+            NSWorkspace.shared.open(appURL)
+        }
+    }
+
+    @objc private func onConfig() {
+        MonitorEngine.shared.showConfigWindow()
+    }
+
+    @objc private func onQuit() {
+        NSApp.terminate(nil)
+    }
+}
+
+private extension BadgeCount {
+    /// Peso para ordenar el menú: los números mandan, el punto va después de todos ellos.
+    var sortWeight: Int {
+        switch self {
+        case .none: return -1
+        case .dot: return 0
+        case .count(let value): return value
+        }
     }
 }
 

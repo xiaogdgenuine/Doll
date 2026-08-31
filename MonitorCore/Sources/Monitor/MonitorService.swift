@@ -3,6 +3,47 @@ import Combine
 
 let checkInterval: TimeInterval = 1.0
 
+/// Interpretación del badge que una app pinta sobre su ícono del Dock.
+///
+/// Es lógica pura y sin dependencias de AppKit a propósito: vive en el paquete SwiftPM
+/// para que el comportamiento del modo campanita se pueda verificar con `swift test`,
+/// sin abrir Xcode ni la app.
+public enum BadgeCount: Equatable {
+    /// La app no marca nada.
+    case none
+    /// La app marca sin contar (el punto «•» que usa Slack para menciones de canal).
+    case dot
+    /// La app marca una cantidad concreta de pendientes.
+    case count(Int)
+
+    public static func parse(_ raw: String?) -> BadgeCount {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return .none
+        }
+
+        let digits = raw.filter(\.isNumber)
+        guard !digits.isEmpty, let value = Int(digits) else {
+            // Marca sin número: "•", "●" y cualquier glifo que la app decida usar.
+            return .dot
+        }
+
+        return value > 0 ? .count(value) : .none
+    }
+
+    public var isPending: Bool {
+        self != .none
+    }
+
+    /// Lo que se muestra en la columna derecha del menú de la campanita.
+    public var displayText: String {
+        switch self {
+        case .none: return ""
+        case .dot: return "•"
+        case .count(let value): return String(value)
+        }
+    }
+}
+
 public struct MonitorService {
     public static let observerStatus = PassthroughSubject<Bool, Never>()
     private static var observedAppInfos: [String: ObservedAppInfo] = [:]
@@ -38,6 +79,8 @@ public struct MonitorService {
                 observedAppInfos[appName]?.onBadgeUpdate(getBadgeText(appName: appName))
             }
         }
+        // Badge polling doesn't need exact 1s wakeups, let the kernel coalesce them to save battery
+        timer?.tolerance = checkInterval / 2
         timer?.fire()
     }
 

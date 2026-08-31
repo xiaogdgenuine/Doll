@@ -1,0 +1,56 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # El pbxproj referencia SwiftUI-Introspect por SSH (git@github.com:...) y el
+      # runner no tiene llave. Reescribir a HTTPS evita tocar el proyecto.
+      - name: SSH -> HTTPS para SwiftPM
+        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+
+      - name: Entorno
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcodebuild -list -project Doll.xcodeproj
+
+      - name: Tests del núcleo (lógica de badges)
+        run: cd MonitorCore && swift test
+
+      - name: Compilar (Release, sin firma)
+        run: |
+          xcodebuild \
+            -project Doll.xcodeproj \
+            -scheme Doll \
+            -configuration Release \
+            -destination 'platform=macOS' \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Firma ad-hoc
+        run: |
+          APP=build/Build/Products/Release/Doll.app
+          codesign --force --deep --sign - "$APP"
+          codesign -dv "$APP" 2>&1 | head -5
+
+      - name: Empaquetar
+        run: |
+          ditto -c -k --keepParent build/Build/Products/Release/Doll.app Doll.zip
+          ls -lh Doll.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Doll-app
+          path: Doll.zip
+          retention-days: 30

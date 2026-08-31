@@ -19,6 +19,7 @@ struct ConfigView: View {
     @State private var showAboutPage = false
 
     @State private var startAtLogin = false
+    @State private var bellMode = AppSettings.bellMode
     @State private var hideWhenAppNotRunning = AppSettings.hideWhenAppNotRunning
     @State private var hideWhenNothingComing = AppSettings.hideWhenNothingComing
     @State private var grayoutIconWhenNothingComing = AppSettings.grayoutIconWhenNothingComing
@@ -57,18 +58,26 @@ struct ConfigView: View {
                             }
                             .padding([.top])
 
+                    Toggle("Bell mode (one icon for everything)", isOn: $bellMode)
+                            .onChange(of: bellMode) { enabled in
+                                AppSettings.bellMode = enabled
+                                MonitorEngine.shared.rebuildStatusItems()
+                            }
+                            .fixedSize()
+
                     Group {
                         Toggle("Hide icon if monitored app isn't running", isOn: $hideWhenAppNotRunning)
-                            .disabled(showOnlyAppIcon)
+                            .disabled(showOnlyAppIcon || bellMode)
                             .onChange(of: hideWhenAppNotRunning) { enabled in
                                 AppSettings.hideWhenAppNotRunning = enabled
                             }
                         Toggle("Hide icons when there are no new notifications", isOn: $hideWhenNothingComing)
-                            .disabled(showOnlyAppIcon)
+                            .disabled(showOnlyAppIcon || bellMode)
                             .onChange(of: hideWhenNothingComing) { enabled in
                                 AppSettings.hideWhenNothingComing = enabled
                             }
                         Toggle("Grayout icons when there are no new notifications", isOn: $grayoutIconWhenNothingComing)
+                            .disabled(bellMode)
                             .onChange(of: grayoutIconWhenNothingComing) { enabled in
                                 AppSettings.grayoutIconWhenNothingComing = enabled
                                 MonitorEngine.shared.statusBars.forEach {
@@ -76,12 +85,12 @@ struct ConfigView: View {
                                 }
                             }
                         Toggle("Show notification on full screen mode", isOn: $showAlertInFullScreenMode)
-                            .disabled(showOnlyAppIcon)
+                            .disabled(showOnlyAppIcon || bellMode)
                             .onChange(of: showAlertInFullScreenMode) { enabled in
                                 AppSettings.showAlertInFullScreenMode = enabled
                             }
                         Toggle("Show as red badge", isOn: $showAsRedBadge)
-                            .disabled(showOnlyAppIcon)
+                            .disabled(showOnlyAppIcon || bellMode)
                             .onChange(of: showAsRedBadge) { enabled in
                                 AppSettings.showAsRedBadge = enabled
                                 MonitorEngine.shared.statusBars.forEach {
@@ -92,6 +101,7 @@ struct ConfigView: View {
                     .fixedSize()
                     
                     Toggle("Show only app icon", isOn: $showOnlyAppIcon)
+                            .disabled(bellMode)
                             .onChange(of: showOnlyAppIcon) { enabled in
                                 AppSettings.showOnlyAppIcon = enabled
                                 MonitorEngine.shared.statusBars.forEach {

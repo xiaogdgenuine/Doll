@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import Monitor
+import CoreServices
 
 let defaultWindowSize = NSSize(width: 900, height: 600)
 let SETTING_MONITORED_APP_IDS = "SETTING_MONITORED_APP_IDS"
@@ -11,6 +12,7 @@ class MonitorEngine {
 
     var configWindow = NSWindow(contentRect: NSRect(origin: .zero, size: defaultWindowSize), styleMask: [.closable, .titled], backing: .buffered, defer: false)
     var statusBars: [StatusBarController] = []
+    var bellStatusBar: BellStatusBarController?
     @Published var monitoredApps: [MonitoredApp] = []
 
     private init() {
@@ -18,37 +20,80 @@ class MonitorEngine {
 
     func setup() {
         MonitorService.setupObservers()
-        
-        if let data = UserDefaults.standard.value(forKey: SETTING_MONITORED_APP_IDS) as? String {
-            let monitoredAppIds = data.split(separator: ",").map(String.init)
-            let monitoredApps: [MonitoredApp] = monitoredAppIds.map { bundleId in
-                var appName = bundleId
-                if let appFullPath = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId)?.absoluteURL.path,
-                   let targetBundle = Bundle(path: appFullPath),
-                   let name = targetBundle.object(forInfoDictionaryKey: kCFBundleNameKey as String) as? String {
-                    appName = name
-                }
 
-                return MonitoredApp(bundleId, appName: appName)
-            }
+        guard let stored = UserDefaults.standard.value(forKey: SETTING_MONITORED_APP_IDS) as? String else {
+            return showConfigWindow()
+        }
 
-            MonitorEngine.shared.monitoredApps = monitoredApps
+        monitoredApps = stored
+                .split(separator: ",")
+                .map(String.init)
+                .map { MonitoredApp($0, appName: MonitorEngine.resolveAppName(for: $0)) }
 
-            if monitoredApps.count == 0 {
-                return showConfigWindow()
-            }
+        if monitoredApps.isEmpty {
+            return showConfigWindow()
+        }
 
-            monitoredApps.forEach { app in
-                let statusBar = createNewStatusBar()
-                statusBar.monitorApp(app: app)
-                statusBars.append(statusBar)
-            }
-        } else {
-            showConfigWindow()
+        rebuildStatusItems()
+    }
+
+    /// Nombre con el que hay que buscar la app dentro del Dock.
+    ///
+    /// El Dock rotula cada ítem con el nombre LOCALIZADO, así que `CFBundleName` no sirve:
+    /// para `com.apple.MobileSMS` devuelve "Messages" cuando el Dock dice "Mensajes", y la app
+    /// dejaba de encontrarse en silencio al reiniciar Doll. `kMDItemDisplayName` es la misma
+    /// fuente que ya usa `AppListService` para poblar la ventana de configuración, así que
+    /// agregar una app y restaurarla al arrancar dan por fin el mismo nombre.
+    static func resolveAppName(for bundleId: String) -> String {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) else {
+            return bundleId
+        }
+
+        if let item = MDItemCreateWithURL(nil, url as CFURL),
+           let displayName = MDItemCopyAttribute(item, kMDItemDisplayName) as? String {
+            return displayName.replacingOccurrences(of: ".app", with: "")
+        }
+
+        if let bundle = Bundle(path: url.path),
+           let bundleName = bundle.object(forInfoDictionaryKey: kCFBundleNameKey as String) as? String {
+            return bundleName
+        }
+
+        return bundleId
+    }
+
+    /// Rehace los íconos de la barra según el modo activo. Se puede llamar en caliente.
+    func rebuildStatusItems() {
+        bellStatusBar?.teardown()
+        bellStatusBar = nil
+        statusBars.forEach { $0.teardown() }
+        statusBars = []
+
+        if AppSettings.bellMode {
+            bellStatusBar = BellStatusBarController(apps: monitoredApps)
+            return
+        }
+
+        monitoredApps.forEach { app in
+            let statusBar = createNewStatusBar()
+            statusBar.monitorApp(app: app)
+            statusBars.append(statusBar)
         }
     }
 
     func monitor(newApp: MonitoredApp, at: Int?, statusBar: StatusBarController? = nil) {
+        if AppSettings.bellMode {
+            if let oldAppIndex = at {
+                monitoredApps[oldAppIndex] = newApp
+            } else if !monitoredApps.contains(newApp) {
+                monitoredApps.append(newApp)
+            }
+
+            saveSelectedApps()
+            rebuildStatusItems()
+            return
+        }
+
         if let statusBar = statusBar,
             let oldAppIndex = at {
             statusBar.monitorApp(app: newApp)
@@ -71,6 +116,17 @@ class MonitorEngine {
     }
 
     func unMonitor(app: MonitoredApp) {
+        if AppSettings.bellMode {
+            monitoredApps = monitoredApps.filter { $0 != app }
+            saveSelectedApps()
+            rebuildStatusItems()
+
+            if monitoredApps.isEmpty {
+                showConfigWindow()
+            }
+            return
+        }
+
         statusBars = statusBars.filter {
             $0.monitoredApp != app
         }

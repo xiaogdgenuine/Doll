@@ -139,7 +139,13 @@ struct MonitorConfigView: View {
                         Spacer()
 
                         Button {
-                            statusBar?.destroy()
+                            // En modo campanita no hay un StatusBarController por app:
+                            // el que sabe quitarla de la lista es el engine.
+                            if let statusBar = statusBar {
+                                statusBar.destroy()
+                            } else {
+                                MonitorEngine.shared.unMonitor(app: selectedApp)
+                            }
                             destroyed = true
                         } label: {
                             Text("Stop monitoring") + Text(" - \"\(selectedApp.appName)\"")
