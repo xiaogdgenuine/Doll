@@ -465,6 +465,9 @@ final class BellStatusBarController: NSObject, NSMenuDelegate {
         var lines: [String] = []
         lines.append("fecha: \(ISO8601DateFormatter().string(from: Date()))")
         lines.append("accesibilidad: \(AXIsProcessTrusted())")
+        // Si el Dock se reinicia (p. ej. `killall Dock` al cambiar de tema), los observers
+        // quedan atados al PID muerto. Dejarlo a la vista hace que ese fallo se note.
+        lines.append("dock pid observado: \(MonitorService.currentObservedDockPid.map(String.init) ?? "-")")
         lines.append("modo campanita: \(AppSettings.bellMode)")
         lines.append("visible: \(statusItem.isVisible)  length: \(statusItem.length)")
         lines.append("apps: \(apps.count)  con pendientes: \(pendingApps.count)")

@@ -46,3 +46,37 @@ final class BadgeCountTests: XCTestCase {
         XCTAssertEqual(BadgeCount.parse("99+").displayText, "99")
     }
 }
+
+/// Cubre el rearmado de los observers del Dock. El caso que importa es el reinicio del
+/// Dock (`killall Dock` al cambiar de tema): los observers viejos siguen vivos como
+/// objetos pero apuntan a un PID muerto, así que la condición "¿son nil?" nunca los
+/// rearmaba y Doll quedaba ciega hasta que alguien la reiniciaba a mano.
+final class DockObserverRearmTests: XCTestCase {
+
+    func testArranqueSinObservers() {
+        XCTAssertTrue(MonitorService.shouldRearmDockObservers(
+            currentDockPid: 100, observedDockPid: nil, hasObservers: false))
+    }
+
+    func testDockReiniciadoConObserversVivos() {
+        // El caso real: los observers existen, pero el Dock ya no es el mismo proceso.
+        XCTAssertTrue(MonitorService.shouldRearmDockObservers(
+            currentDockPid: 200, observedDockPid: 100, hasObservers: true))
+    }
+
+    func testMismoDockNoRearma() {
+        XCTAssertFalse(MonitorService.shouldRearmDockObservers(
+            currentDockPid: 100, observedDockPid: 100, hasObservers: true))
+    }
+
+    func testSinDockCorriendoNoRearma() {
+        // No hay a qué engancharse; se reintenta en el próximo tick.
+        XCTAssertFalse(MonitorService.shouldRearmDockObservers(
+            currentDockPid: nil, observedDockPid: 100, hasObservers: true))
+    }
+
+    func testObserversPerdidosRearmaAunqueElPidCoincida() {
+        XCTAssertTrue(MonitorService.shouldRearmDockObservers(
+            currentDockPid: 100, observedDockPid: 100, hasObservers: false))
+    }
+}

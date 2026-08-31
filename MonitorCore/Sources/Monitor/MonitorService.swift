@@ -69,9 +69,68 @@ public struct MonitorService {
         }
     }
 
+    /// PID del proceso Dock sobre el que están armados los observers de Accesibilidad.
+    /// Se guarda porque los observers quedan atados a ese PID: si el Dock se reinicia,
+    /// siguen vivos como objetos pero no vuelven a notificar nunca.
+    private static var observedDockPid: pid_t?
+
+    /// PID del Dock que se está observando, para el volcado de diagnóstico.
+    public static var currentObservedDockPid: pid_t? { observedDockPid }
+
+    static var runningDockPid: pid_t? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").last?.processIdentifier
+    }
+
+    /// Decide si hay que rearmar los observers del Dock.
+    ///
+    /// Lógica pura para poder verificarla con `swift test`: el caso que importa es el
+    /// tercero —el Dock se reinició—, que es invisible desde dentro de la app porque los
+    /// observers viejos NO se invalidan solos.
+    ///
+    /// Origen (2026-08-31, reproducido): al cambiar de tema claro↔oscuro, el LaunchAgent
+    /// `com.rollitos.dock-theme-refresh` corre `killall Dock` para refrescar el ícono de
+    /// Chrome. El Dock renace con otro PID, los `AXUIElement` cacheados quedan muertos y
+    /// Doll lee vacío en las 14 apps: la campana se oculta y parece que la app se cerró.
+    /// Antes esto solo se recuperaba reiniciando Doll a mano.
+    public static func shouldRearmDockObservers(currentDockPid: pid_t?,
+                                                observedDockPid: pid_t?,
+                                                hasObservers: Bool) -> Bool {
+        // Sin Dock corriendo no hay nada que armar; se reintenta en el próximo tick.
+        guard let currentDockPid else { return false }
+        // Arranque, o un armado anterior que falló.
+        guard hasObservers, let observedDockPid else { return true }
+        // El Dock se reinició: los observers apuntan a un proceso que ya no existe.
+        return currentDockPid != observedDockPid
+    }
+
+    /// Suelta los observers actuales y sus run loop sources.
+    ///
+    /// Quitar la source es obligatorio: Doll vive semanas sin reiniciarse y cada
+    /// `killall Dock` filtraría una source del run loop si solo se soltara el observer.
+    private static func teardownAxObserversOnDock() {
+        if let observer = appCreateObserver {
+            CFRunLoopRemoveSource(RunLoop.current.getCFRunLoop(),
+                                  AXObserverGetRunLoopSource(observer),
+                                  CFRunLoopMode.defaultMode)
+        }
+        if let observer = appDestroyObserver {
+            CFRunLoopRemoveSource(RunLoop.current.getCFRunLoop(),
+                                  AXObserverGetRunLoopSource(observer),
+                                  CFRunLoopMode.defaultMode)
+        }
+        appCreateObserver = nil
+        appDestroyObserver = nil
+        observedDockPid = nil
+    }
+
     public static func setupObservers() {
         timer = Timer.scheduledTimer(withTimeInterval: checkInterval, repeats: true) { timer in
-            if appCreateObserver == nil || appDestroyObserver == nil {
+            let hasObservers = appCreateObserver != nil && appDestroyObserver != nil
+
+            if shouldRearmDockObservers(currentDockPid: runningDockPid,
+                                        observedDockPid: observedDockPid,
+                                        hasObservers: hasObservers) {
+                teardownAxObserversOnDock()
                 setupAxObserversOnDock()
             }
 
@@ -165,9 +224,11 @@ public struct MonitorService {
     }
 
     private static func setupAxObserversOnDock() {
-        guard let dockProcessId = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").last?.processIdentifier else {
+        guard let dockProcessId = runningDockPid else {
             return
         }
+
+        observedDockPid = dockProcessId
 
         AXObserverCreateWithInfoCallback(dockProcessId, { (observer, element, notification, userData, refCon) in
             if let refCon = refCon {
