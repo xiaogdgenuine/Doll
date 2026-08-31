@@ -370,6 +370,9 @@ final class BellStatusBarController: NSObject, NSMenuDelegate {
     /// Ancho de la columna de nombres del menú; el contador se alinea a la derecha de ahí.
     private static let menuNameColumnWidth: CGFloat = 180
 
+    /// El atajo reveló el ícono para poder abrir el menú y hay que volver a esconderlo al cerrarlo.
+    private var revealedForHotkey = false
+
     init(apps: [MonitoredApp]) {
         self.apps = apps
         super.init()
@@ -448,7 +451,9 @@ final class BellStatusBarController: NSObject, NSMenuDelegate {
         statusItem.length = defaultIconSize
         statusItem.button?.image = BellStatusBarController.makeBellIcon()
         statusItem.button?.image?.size = NSSize(width: defaultIconSize, height: defaultIconSize)
-        statusItem.isVisible = hasPending
+        // `revealedForHotkey` manda mientras el menú está abierto: si un badge cambia en ese
+        // momento, esconder el ítem bajo el menú desplegado lo cerraría de golpe.
+        statusItem.isVisible = hasPending || revealedForHotkey
 
         dumpDiagnostics()
     }
@@ -513,6 +518,30 @@ final class BellStatusBarController: NSObject, NSMenuDelegate {
     }
 
     // MARK: Menú
+
+    /// Despliega el menú desde el atajo global.
+    ///
+    /// Sin pendientes `render()` deja el ícono oculto, y sobre un `NSStatusItem` invisible
+    /// `performClick` no hace nada: el atajo parecería roto. Por eso se revela mientras dura
+    /// el menú — que aunque esté sin apps sigue dando acceso a «Configurar…» y «Salir».
+    func openMenuFromHotkey() {
+        guard let button = statusItem.button else { return }
+
+        if !statusItem.isVisible {
+            statusItem.isVisible = true
+            revealedForHotkey = true
+        }
+
+        button.performClick(nil)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        guard revealedForHotkey else { return }
+        revealedForHotkey = false
+        // Se recalcula en vez de esconder a ciegas: pudo llegar un badge con el menú abierto,
+        // y en ese caso el ícono tiene que quedarse.
+        statusItem.isVisible = !pendingApps.isEmpty
+    }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()

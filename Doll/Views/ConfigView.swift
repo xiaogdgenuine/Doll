@@ -114,6 +114,12 @@ struct ConfigView: View {
                         .fixedSize()
                     KeyboardShortcuts
                         .Recorder("", name: .toggleConfigWindow)
+
+                    Text("Hotkey to open the bell menu")
+                        .fixedSize()
+                    KeyboardShortcuts
+                        .Recorder("", name: .openBellMenu)
+                        .disabled(!bellMode)
                 }
                         .padding()
 
