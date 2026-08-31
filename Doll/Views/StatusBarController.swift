@@ -370,6 +370,9 @@ final class BellStatusBarController: NSObject, NSMenuDelegate {
     /// Ancho de la columna de nombres del menú; el contador se alinea a la derecha de ahí.
     private static let menuNameColumnWidth: CGFloat = 180
 
+    /// El atajo reveló el ícono para poder abrir el menú y hay que volver a esconderlo al cerrarlo.
+    private var revealedForHotkey = false
+
     init(apps: [MonitoredApp]) {
         self.apps = apps
         super.init()
@@ -513,6 +516,28 @@ final class BellStatusBarController: NSObject, NSMenuDelegate {
     }
 
     // MARK: Menú
+
+    /// Despliega el menú desde el atajo global.
+    ///
+    /// Sin pendientes `render()` deja el ícono oculto, y sobre un `NSStatusItem` invisible
+    /// `performClick` no hace nada: el atajo parecería roto. Por eso se revela mientras dura
+    /// el menú — que aunque esté sin apps sigue dando acceso a «Configurar…» y «Salir».
+    func openMenuFromHotkey() {
+        guard let button = statusItem.button else { return }
+
+        if !statusItem.isVisible {
+            statusItem.isVisible = true
+            revealedForHotkey = true
+        }
+
+        button.performClick(nil)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        guard revealedForHotkey else { return }
+        revealedForHotkey = false
+        statusItem.isVisible = false
+    }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
