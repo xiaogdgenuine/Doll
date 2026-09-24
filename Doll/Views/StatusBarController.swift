@@ -17,6 +17,13 @@ class StatusBarController {
                               backing: .buffered, defer: false)
     private var lastTimeShowingGiantBadge = Date()
 
+    // Not an NSPopover: since macOS 27 a popover anchored to a status item takes the system
+    // keyboard focus away from the app the user is typing in, for as long as it is shown.
+    private var notificationPanel = NonKeyPanel(contentRect: .zero,
+                                                styleMask: [.borderless, .nonactivatingPanel],
+                                                backing: .buffered, defer: false)
+    private var hideNotificationPanelWork: DispatchWorkItem?
+
     public var statusItem: NSStatusItem!
     public var monitoredApp: MonitoredApp? {
         didSet {
@@ -127,21 +134,6 @@ class StatusBarController {
 
             self?.repositionGiantBadge()
         }
-    }
-
-    func showPopover(popover: NSPopover? = nil) {
-        if let statusBarButton = statusItem.button {
-            popover?.show(relativeTo: statusBarButton.bounds, of: statusBarButton, preferredEdge: .maxY)
-            if let contentWindow = popover?.contentViewController?.view.window {
-                // A little hack to prevent popover shitup with menubar
-                // https://stackoverflow.com/a/35047661
-                contentWindow.parent?.removeChildWindow(contentWindow)
-            }
-        }
-    }
-
-    func hidePopover(popover: NSPopover? = nil) {
-        popover?.performClose(nil)
     }
 
     func hideStatusBar() {
@@ -282,16 +274,25 @@ class StatusBarController {
 
     func tryShowTheNewNotificationPopover(newText: String) {
         if Utils.currentActiveWindowIsFullScreen {
+            showNotificationPanel(newText: newText)
 
-            let notificationPopover = createNotificationPopover(newText: newText)
-            showPopover(popover: notificationPopover)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-                self?.hidePopover(popover: notificationPopover)
+            hideNotificationPanelWork?.cancel()
+            let hideWork = DispatchWorkItem { [weak self] in
+                self?.hideNotificationPanel()
             }
+            hideNotificationPanelWork = hideWork
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: hideWork)
         }
     }
 
+    func hideNotificationPanel() {
+        hideNotificationPanelWork?.cancel()
+        hideNotificationPanelWork = nil
+        notificationPanel.orderOut(nil)
+    }
+
     func destroy() {
+        hideNotificationPanel()
         if let monitoredApp = monitoredApp {
             MonitorService.unObserve(appName: monitoredApp.appName)
             MonitorEngine.shared.unMonitor(app: monitoredApp)
@@ -300,26 +301,60 @@ class StatusBarController {
         }
     }
 
-    private func createNotificationPopover(newText: String) -> NSPopover {
-        let notificationPopover = NSPopover()
+    private func showNotificationPanel(newText: String) {
+        guard let iconWindow = statusItem.button?.window,
+              let screen = iconWindow.screen ?? NSScreen.screenWithMouse else {
+            return
+        }
+
         let textWidth = newText
                 .width(withConstrainedHeight: defaultIconSize, font: .systemFont(ofSize: 14))
         let horizonPadding: CGFloat = 32
         let verticalPadding: CGFloat = 16
-        notificationPopover.contentSize = NSSize(width: defaultIconSize + textWidth + horizonPadding, height: defaultIconSize + verticalPadding)
-        notificationPopover.behavior = .transient
-        notificationPopover.setValue(true, forKeyPath: "shouldHideAnchor")
+        let panelSize = NSSize(width: defaultIconSize + textWidth + horizonPadding, height: defaultIconSize + verticalPadding)
 
         let targetApp = monitoredApp
-        let view = NotificationView(icon: monitoredAppIcon ?? defaultIcon, badgeText: newText) {
+        let view = NotificationView(icon: monitoredAppIcon ?? defaultIcon, badgeText: newText) { [weak self] in
+            self?.hideNotificationPanel()
             if let monitoredAppName = targetApp?.appName {
                 MonitorService.openMonitoredApp(appName: monitoredAppName)
             }
         }
-        notificationPopover.contentViewController = NSHostingController(rootView: view)
 
-        return notificationPopover
+        let background = NSVisualEffectView()
+        background.material = .popover
+        background.state = .active
+        background.wantsLayer = true
+        background.layer?.cornerRadius = 8
+        background.layer?.masksToBounds = true
+        let hostingView = NSHostingView(rootView: view)
+        hostingView.frame = NSRect(origin: .zero, size: panelSize)
+        hostingView.autoresizingMask = [.width, .height]
+        background.addSubview(hostingView)
+
+        notificationPanel.isOpaque = false
+        notificationPanel.backgroundColor = .clear
+        notificationPanel.hasShadow = true
+        notificationPanel.level = .popUpMenu
+        notificationPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        notificationPanel.contentView = background
+
+        // Right below the status item, where the popover used to point from.
+        let iconFrame = iconWindow.frame
+        let gap: CGFloat = 4
+        var origin = NSPoint(x: iconFrame.midX - panelSize.width / 2,
+                             y: min(iconFrame.minY, screen.frame.maxY) - panelSize.height - gap)
+        origin.x = min(max(origin.x, screen.frame.minX + gap), screen.frame.maxX - panelSize.width - gap)
+        notificationPanel.setFrame(NSRect(origin: origin, size: panelSize), display: true)
+        notificationPanel.orderFrontRegardless()
     }
+}
+
+/// A panel that never becomes key or main, so showing it never moves keyboard focus
+/// away from the app the user is currently typing in.
+private class NonKeyPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
 }
 
 extension String {
