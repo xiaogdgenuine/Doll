@@ -149,7 +149,9 @@ class StatusBarController {
     }
 
     func updateBadgeText(_ text: String?, force: Bool = false) {
-        statusItem.isVisible = true
+        if !statusItem.isVisible {
+            statusItem.isVisible = true
+        }
 
         guard !AppSettings.showOnlyAppIcon else {
             latestBadgeText = text ?? ""
@@ -157,7 +159,7 @@ class StatusBarController {
             return
         }
 
-        guard force || statusItem.button?.title != text else {
+        guard force || latestBadgeText != (text ?? "") else {
             return
         }
 
