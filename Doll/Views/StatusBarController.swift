@@ -17,6 +17,10 @@ class StatusBarController {
                               backing: .buffered, defer: false)
     private var lastTimeShowingGiantBadge = Date()
 
+    private var notificationPanel = NSPanel(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless],
+                                            backing: .buffered, defer: false)
+    private var notificationDismissWork: DispatchWorkItem?
+
     public var statusItem: NSStatusItem!
     public var monitoredApp: MonitoredApp? {
         didSet {
@@ -46,6 +50,11 @@ class StatusBarController {
         giantBadgePanel.isOpaque = false
         giantBadgePanel.hasShadow = false
         giantBadgePanel.backgroundColor = NSColor.clear
+
+        notificationPanel.isOpaque = false
+        notificationPanel.backgroundColor = NSColor.clear
+        notificationPanel.level = .popUpMenu
+        notificationPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     }
 
     func refreshIcon() {
@@ -129,21 +138,6 @@ class StatusBarController {
         }
     }
 
-    func showPopover(popover: NSPopover? = nil) {
-        if let statusBarButton = statusItem.button {
-            popover?.show(relativeTo: statusBarButton.bounds, of: statusBarButton, preferredEdge: .maxY)
-            if let contentWindow = popover?.contentViewController?.view.window {
-                // A little hack to prevent popover shitup with menubar
-                // https://stackoverflow.com/a/35047661
-                contentWindow.parent?.removeChildWindow(contentWindow)
-            }
-        }
-    }
-
-    func hidePopover(popover: NSPopover? = nil) {
-        popover?.performClose(nil)
-    }
-
     func hideStatusBar() {
         statusItem.isVisible = false
     }
@@ -196,7 +190,7 @@ class StatusBarController {
         let newMessageCount = Int(newText) ?? 0
         if latestBadgeText != newText {
             if AppSettings.showAlertInFullScreenMode {
-                tryShowTheNewNotificationPopover(newText: newText)
+                tryShowTheNewNotificationToast(newText: newText)
             }
 
             let frontmostAppIsMonitoredApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == monitoredApp?.bundleId
@@ -282,15 +276,49 @@ class StatusBarController {
         giantBadgePanel.setIsVisible(false)
     }
 
-    func tryShowTheNewNotificationPopover(newText: String) {
-        if Utils.currentActiveWindowIsFullScreen {
+    func tryShowTheNewNotificationToast(newText: String) {
+        guard !newText.isEmpty, Utils.currentActiveWindowIsFullScreen,
+              let activeScreen = NSScreen.screenWithMouse,
+              let iconFrame = statusItem.button?.window?.frame else {
+            return
+        }
 
-            let notificationPopover = createNotificationPopover(newText: newText)
-            showPopover(popover: notificationPopover)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-                self?.hidePopover(popover: notificationPopover)
+        // Reuse the single panel so a new alert replaces the one still showing instead of stacking
+        notificationDismissWork?.cancel()
+
+        let textWidth = newText
+                .width(withConstrainedHeight: defaultIconSize, font: .systemFont(ofSize: 14))
+        let horizonPadding: CGFloat = 32
+        let verticalPadding: CGFloat = 16
+        let size = NSSize(width: defaultIconSize + textWidth + horizonPadding, height: defaultIconSize + verticalPadding)
+
+        let targetApp = monitoredApp
+        let view = NotificationView(icon: monitoredAppIcon ?? defaultIcon, badgeText: newText) { [weak self] in
+            self?.hideNotificationToast()
+            if let monitoredAppName = targetApp?.appName {
+                MonitorService.openMonitoredApp(appName: monitoredAppName)
             }
         }
+        .frame(width: size.width, height: size.height)
+        .background(Color(NSColor.windowBackgroundColor))
+        .cornerRadius(10)
+        notificationPanel.contentViewController = NSHostingController(rootView: view)
+        notificationPanel.setContentSize(size)
+
+        let originX = min(max(iconFrame.midX - size.width / 2, activeScreen.frame.minX), activeScreen.frame.maxX - size.width)
+        notificationPanel.setFrameOrigin(NSPoint(x: originX, y: activeScreen.visibleFrame.maxY - size.height - 8))
+        notificationPanel.orderFrontRegardless()
+
+        let dismissWork = DispatchWorkItem { [weak self] in
+            self?.hideNotificationToast()
+        }
+        notificationDismissWork = dismissWork
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: dismissWork)
+    }
+
+    func hideNotificationToast() {
+        notificationDismissWork?.cancel()
+        notificationPanel.orderOut(nil)
     }
 
     func destroy() {
@@ -300,27 +328,6 @@ class StatusBarController {
             statusBar.removeStatusItem(statusItem)
             AppSettings.toggleGiantBadge(for: monitoredApp.appName, value: false)
         }
-    }
-
-    private func createNotificationPopover(newText: String) -> NSPopover {
-        let notificationPopover = NSPopover()
-        let textWidth = newText
-                .width(withConstrainedHeight: defaultIconSize, font: .systemFont(ofSize: 14))
-        let horizonPadding: CGFloat = 32
-        let verticalPadding: CGFloat = 16
-        notificationPopover.contentSize = NSSize(width: defaultIconSize + textWidth + horizonPadding, height: defaultIconSize + verticalPadding)
-        notificationPopover.behavior = .transient
-        notificationPopover.setValue(true, forKeyPath: "shouldHideAnchor")
-
-        let targetApp = monitoredApp
-        let view = NotificationView(icon: monitoredAppIcon ?? defaultIcon, badgeText: newText) {
-            if let monitoredAppName = targetApp?.appName {
-                MonitorService.openMonitoredApp(appName: monitoredAppName)
-            }
-        }
-        notificationPopover.contentViewController = NSHostingController(rootView: view)
-
-        return notificationPopover
     }
 }
 
